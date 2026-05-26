@@ -10,12 +10,25 @@ export type Region = {
 	max: Vector3,
 	containsPoint: (self: Region, point: Vector3) -> boolean,
 	containsBox: (self: Region, position: Vector3, size: Vector3) -> boolean,
-	overlaps: (self: Region, other: Region) -> boolean,
+	overlaps: (self: Region, other: any) -> boolean,
 	expand: (self: Region, point: Vector3) -> Region,
 }
 
+export type OrientedRegion = {
+	position: Vector3,
+	rotation: CFrame,
+	size: Vector3,
+	min: Vector3,
+	max: Vector3,
+	containsPoint: (self: OrientedRegion, point: Vector3) -> boolean,
+	containsBox: (self: OrientedRegion, position: Vector3, size: Vector3) -> boolean,
+	overlaps: (self: OrientedRegion, other: any) -> boolean,
+}
+
+export type RegionLike = Region | OrientedRegion
+
 export type RegionGroup = {
-	regions: { Region },
+	regions: { RegionLike },
 	containsPoint: (self: RegionGroup, point: Vector3) -> boolean,
 	containsBox: (self: RegionGroup, position: Vector3, size: Vector3) -> boolean,
 }
@@ -68,6 +81,9 @@ end
 local Region = {}
 Region.__index = Region
 
+local OrientedRegion = {}
+OrientedRegion.__index = OrientedRegion
+
 -- Create a region from an existing min and max corner.
 function Region.new(min: Vector3, max: Vector3): Region
 	return setmetatable({
@@ -88,13 +104,51 @@ function Region:containsBox(position: Vector3, size: Vector3): boolean
 end
 
 -- Return whether this region overlaps another region.
-function Region:overlaps(other: Region): boolean
+function Region:overlaps(other: any): boolean
 	return aabbOverlaps(self.min, self.max, other.min, other.max)
 end
 
 -- Return a new region that also includes the given point.
 function Region:expand(point: Vector3): Region
 	return Region.new(componentMin(self.min, point), componentMax(self.max, point))
+end
+
+function OrientedRegion.new(position: Vector3, rotation: CFrame, size: Vector3): OrientedRegion
+	local min, max = aabbFromOBB(position, rotation, size)
+	return setmetatable({
+		position = position,
+		rotation = rotation,
+		size = size,
+		min = min,
+		max = max,
+	}, OrientedRegion) :: any
+end
+
+-- Return whether a point lies inside this oriented box region.
+function OrientedRegion:containsPoint(point: Vector3): boolean
+	local delta = point - self.position
+	local right = self.rotation.RightVector
+	local up = self.rotation.UpVector
+	local forward = -self.rotation.LookVector
+	local localX = delta:Dot(right)
+	local localY = delta:Dot(up)
+	local localZ = delta:Dot(forward)
+	local half = self.size * 0.5
+
+	return math.abs(localX) <= half.X and math.abs(localY) <= half.Y and math.abs(localZ) <= half.Z
+end
+
+-- Return whether a world-aligned box overlaps this region.
+-- Conservative by design: compares AABB(OBB) to AABB(box).
+function OrientedRegion:containsBox(position: Vector3, size: Vector3): boolean
+	local boxMin, boxMax = aabbFromPositionSize(position, size)
+	return aabbOverlaps(self.min, self.max, boxMin, boxMax)
+end
+
+-- Return whether this region overlaps another region.
+-- Conservative by design: compares AABB(OBB) to AABB(other).
+function OrientedRegion:overlaps(other: any): boolean
+	return aabbOverlaps(self.min, self.max, other.min, other.max)
 end
 
 -- Build a region from two opposite corners (order does not matter).
@@ -119,13 +173,12 @@ function Region.fromPoints(points: { Vector3 }): Region
 end
 
 -- Build a region from an oriented box (position, rotation, and size).
-function Region.fromOBB(position: Vector3, rotation: CFrame, size: Vector3): Region
-	local min, max = aabbFromOBB(position, rotation, size)
-	return Region.new(min, max)
+function Region.fromOBB(position: Vector3, rotation: CFrame, size: Vector3): OrientedRegion
+	return OrientedRegion.new(position, rotation, size)
 end
 
 -- Merge several regions into one region that encloses all of them.
-function Region.union(regions: { Region }): Region
+function Region.union(regions: { RegionLike }): Region
 	assert(#regions > 0, "Region.union requires at least one region")
 
 	local min = regions[1].min
@@ -166,7 +219,7 @@ local function groupContainsBox(self: RegionGroup, position: Vector3, size: Vect
 end
 
 -- Group regions so a query passes if any member region matches.
-function Region.group(regions: { Region }): RegionGroup
+function Region.group(regions: { RegionLike }): RegionGroup
 	return {
 		regions = regions,
 		containsPoint = groupContainsPoint,
